@@ -1,0 +1,12 @@
+node_modules/
+.vscode/
+build/
+.history/
+**/node_modules/
+**/.history/
+
+# Ẩn file chứa private key quan trọng của Firebase/Google Cloud
+gateway/serviceAccountKey.json
+
+# Ẩn các file lock/file tạm của KiCad/Altium
+*.lck

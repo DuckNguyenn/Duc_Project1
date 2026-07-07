@@ -2,7 +2,6 @@ const mqtt = require("mqtt");
 const admin = require("firebase-admin");
 
 // ===== Firebase Admin =====
-// Tự động nạp cấu hình tài khoản từ dự án mới project1-dab4d
 const serviceAccount = require("./serviceAccountKey.json");
 admin.initializeApp({
   credential: admin.credential.cert(serviceAccount),
@@ -11,7 +10,6 @@ admin.initializeApp({
 const db = admin.database();
 
 // ===== MQTT HiveMQ Cloud =====
-// Cập nhật thông tin cụm Broker và tài khoản mới của bạn
 const MQTT_HOST = "2cc5d38b50db4a268312b237dad26bf5.s1.eu.hivemq.cloud";
 const MQTT_PORT = 8883;
 const MQTT_USER = "ducnguyen";
@@ -30,6 +28,13 @@ const client = mqtt.connect({
 function pub(topic, obj) {
   const payload = JSON.stringify(obj);
   client.publish(topic, payload, { qos: 0, retain: false });
+}
+
+// Dùng riêng cho threshold & mode: retain=true đảm bảo ESP32 nhận được
+// ngưỡng mới nhất ngay cả khi nó khởi động lại sau khi Web đã cập nhật
+function pubRetain(topic, obj) {
+  const payload = JSON.stringify(obj);
+  client.publish(topic, payload, { qos: 1, retain: true });
 }
 
 // ================= Anti-loop guards =================
@@ -53,41 +58,33 @@ client.on("message", async (topic, message) => {
       const rawTemp = data.temperature ?? data.temp;
       const rawHumid = data.humidity ?? data.humid;
 
-      // Bóc tách và kiểm tra độc lập từng cảm biến, loại bỏ nguy cơ ghi giá trị lỗi NaN
-      if (rawTemp !== undefined && rawTemp !== null)         sensorLatest.temp = Number(rawTemp);
-      if (rawHumid !== undefined && rawHumid !== null)       sensorLatest.humid = Number(rawHumid);
-      if (data.dust !== undefined && data.dust !== null)     sensorLatest.dust = Number(data.dust);
-      if (data.co !== undefined && data.co !== null)         sensorLatest.co = Number(data.co);
+      if (rawTemp !== undefined && rawTemp !== null)   sensorLatest.temp = Number(rawTemp);
+      if (rawHumid !== undefined && rawHumid !== null) sensorLatest.humid = Number(rawHumid);
+      if (data.dust !== undefined && data.dust !== null)   sensorLatest.dust = Number(data.dust);
+      if (data.co !== undefined && data.co !== null)     sensorLatest.co = Number(data.co);
 
-      // Chỉ tương tác với Firebase khi có ít nhất 1 cảm biến hoạt động và gửi dữ liệu về
       if (Object.keys(sensorLatest).length > 0) {
         sensorLatest.timestamp = timestamp;
-
-        // 1. Dùng .update() thay vì .set() để cập nhật từng phần, không làm mất dữ liệu của các con cảm biến khác
         await db.ref("sensors/latest").update(sensorLatest);
-
-        // 2. Ghi thêm vào node history đầy đủ các thông số sống để vẽ biểu đồ Line Chart chính xác
         await db.ref(`sensors/history/${timestamp}`).set(sensorLatest);
-
-        console.log("⬆️ Firebase /sensors updated (Fault-Tolerant dynamic keys):", sensorLatest);
+        console.log("⬆️ Firebase /sensors updated:", sensorLatest);
       }
     }
 
     if (topic === "state") {
-      // Đồng bộ trạng thái thiết bị từ phần cứng chuyển sang tiếng Việt theo cấu trúc Web app.js
+      // ĐÃ SẮP XẾP VÀ ĐỒNG BỘ: Đọc chuẩn xác trạng thái phản hồi đèn từ ESP32 đưa lên mạng
       const devicesFromState = {
-        canh_bao: Number(data.lamp ?? data.canh_bao) || 0,
-        quat: Number(data.fan ?? data.quat) || 0,
-        hut_bui: Number(data.vacuum ?? data.hut_bui) || 0,
-        dieu_hoa: Number(data.air ?? data.dieu_hoa) || 0,
+        humid_led: Number(data.humid_led) || 0,
+        temp_led:  Number(data.temp_led)  || 0,
+        dust_led:  Number(data.dust_led)  || 0,
+        co_led:    Number(data.co_led)    || 0,
       };
 
-      // Kích hoạt cơ chế chống lặp dữ liệu (Anti-loop)
       lastDevicesWrittenFromState = JSON.stringify(devicesFromState);
       suppressDevicesPublishUntil = Date.now() + 500;
 
       await db.ref("devices").update(devicesFromState);
-      console.log("⬆️ Firebase /devices updated from hardware:", devicesFromState);
+      console.log("⬆️ Firebase /devices updated from hardware (Standardized):", devicesFromState);
     }
   } catch (e) {
     console.error("❌ MQTT parse/write error:", e.message);
@@ -95,7 +92,6 @@ client.on("message", async (topic, message) => {
 });
 
 // ===== Firebase -> MQTT =====
-let lastThreshold = null;
 let lastMode = null;
 let lastDevices = null;
 
@@ -104,23 +100,22 @@ db.ref("thresholds").on("value", (snap) => {
   const t = snap.val();
   if (!t) return;
 
+  // ĐÃ SẮP XẾP: Thứ tự đóng gói payload đồng nhất, không dính phần tử thừa
   const payload = {
-    temp_on: Number(t.temp_on),
-    temp_off: Number(t.temp_off),
-    ac_on: Number(t.ac_on),
-    ac_off: Number(t.ac_off),
-    dust_on: Number(t.dust_on),
-    dust_off: Number(t.dust_off),
-    co_on: Number(t.co_on),
-    co_off: Number(t.co_off)
+    humid_on:  Number(t.humid_on ?? 80),
+    humid_off: Number(t.humid_off ?? 75),
+    temp_on:   Number(t.temp_on),
+    temp_off:  Number(t.temp_off),
+    dust_on:   Number(t.dust_on),
+    dust_off:  Number(t.dust_off),
+    co_on:     Number(t.co_on),
+    co_off:    Number(t.co_off)
   };
 
-  const s = JSON.stringify(payload);
-  if (s === lastThreshold) return;
-  lastThreshold = s;
-
-  pub("threshold", payload);
-  console.log("➡️ MQTT threshold sent to hardware:", payload);
+  // ĐÃ SỬA ĐỔI: Loại bỏ hoàn toàn biến s và lastThreshold chặn trùng.
+  // Cứ mỗi khi bấm nút Lưu trên Web, lệnh sẽ lập tức ép cưỡng bức đẩy xuống ESP32.
+  pubRetain("threshold", payload);
+  console.log("➡️ MQTT threshold sent to hardware (retained):", payload);
 });
 
 // Lắng nghe chế độ tự động/thủ công thay đổi từ giao diện Web
@@ -133,8 +128,8 @@ db.ref("mode").on("value", (snap) => {
   if (s === lastMode) return;
   lastMode = s;
 
-  pub("mode", payload);
-  console.log("➡️ MQTT mode sent to hardware:", payload);
+  pubRetain("mode", payload);
+  console.log("➡️ MQTT mode sent to hardware (retained):", payload);
 });
 
 // Lắng nghe lệnh điều khiển thiết bị chủ động từ giao diện Web
@@ -142,13 +137,12 @@ db.ref("devices").on("value", (snap) => {
   const d = snap.val();
   if (!d) return;
 
-  // Chặn phát ngược lại phần cứng nếu sự thay đổi này vừa được cập nhật từ chính phần cứng lên
   if (Date.now() < suppressDevicesPublishUntil) {
     const basic = {
-      canh_bao: Number(d.canh_bao) || 0,
-      quat: Number(d.quat) || 0,
-      hut_bui: Number(d.hut_bui) || 0,
-      dieu_hoa: Number(d.dieu_hoa) || 0
+      humid_led: Number(d.humid_led) || 0,
+      temp_led:  Number(d.temp_led)  || 0,
+      dust_led:  Number(d.dust_led)  || 0,
+      co_led:    Number(d.co_led)    || 0
     };
     if (JSON.stringify(basic) === lastDevicesWrittenFromState) {
       return; 
@@ -156,10 +150,10 @@ db.ref("devices").on("value", (snap) => {
   }
 
   const payload = {
-    canh_bao: Number(d.canh_bao) || 0,
-    quat: Number(d.quat) || 0,
-    hut_bui: Number(d.hut_bui) || 0,
-    dieu_hoa: Number(d.dieu_hoa) || 0
+    humid_led: Number(d.humid_led) || 0,
+    temp_led:  Number(d.temp_led)  || 0,
+    dust_led:  Number(d.dust_led)  || 0,
+    co_led:    Number(d.co_led)    || 0
   };
 
   const s = JSON.stringify(payload);

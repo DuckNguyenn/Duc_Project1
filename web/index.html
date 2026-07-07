@@ -23,7 +23,7 @@
     <div class="header-left">
       <img src="./logo.png" alt="HCM-UTE" class="logo" onerror="this.style.display='none'">
       <div class="header-title">
-        <div class="school-name">Trường Đại học Công nghệ Kỹ thuật TP.HCM &nbsp;·&nbsp; HCM-UTE</div>
+        <div class="school-name">Trường Đại học Sư phạm Kỹ thuật TP.HCM &nbsp;·&nbsp; HCM-UTE</div>
         <h1>Hệ thống giám sát các chỉ số môi trường trong phòng và tự động cảnh báo vượt ngưỡng</h1>
       </div>
     </div>
@@ -48,7 +48,7 @@
       <div class="cards-grid">
 
         <div class="card" id="card-temp">
-          <div class="card-icon"> 🌡️</div>
+          <div class="card-icon">🌡️</div>
           <div class="card-info">
             <div class="card-label">Nhiệt độ</div>
             <div class="card-value" id="val-temp">--</div>
@@ -90,10 +90,35 @@
     <section class="section">
       <h2 class="section-title">📈 Lịch sử 1 giờ gần nhất</h2>
       <div class="charts-grid">
-        <div class="chart-card"><h3>🌡️ Nhiệt độ (°C)</h3><canvas id="chart-temp"></canvas></div>
-        <div class="chart-card"><h3>💧 Độ ẩm (%)</h3><canvas id="chart-humid"></canvas></div>
-        <div class="chart-card"><h3>💨 Khí CO (ppm)</h3><canvas id="chart-co"></canvas></div>
-        <div class="chart-card"><h3>🌫️ Bụi PM2.5 (µg/m³)</h3><canvas id="chart-dust"></canvas></div>
+        
+        <div class="chart-card">
+          <h3>🌡️ Nhiệt độ (°C)</h3>
+          <div class="chart-container">
+            <canvas id="chart-temp"></canvas>
+          </div>
+        </div>
+        
+        <div class="chart-card">
+          <h3>💧 Độ ẩm (%)</h3>
+          <div class="chart-container">
+            <canvas id="chart-humid"></canvas>
+          </div>
+        </div>
+        
+        <div class="chart-card">
+          <h3>💨 Khí CO (ppm)</h3>
+          <div class="chart-container">
+            <canvas id="chart-co"></canvas>
+          </div>
+        </div>
+        
+        <div class="chart-card">
+          <h3>🌫️ Bụi PM2.5 (µg/m³)</h3>
+          <div class="chart-container">
+            <canvas id="chart-dust"></canvas>
+          </div>
+        </div>
+
       </div>
     </section>
 
@@ -113,6 +138,22 @@
               <label for="temp_off">Hạ nhiệt an toàn khi ≤</label>
               <input type="number" id="temp_off" name="temp_off" step="0.5" value="30">
               <span class="unit">°C</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="threshold-group">
+          <h3>💧 Ngưỡng cảnh báo Độ ẩm</h3>
+          <div class="threshold-row">
+            <div class="threshold-field">
+              <label for="humid_on">Báo động khi độ ẩm ≥</label>
+              <input type="number" id="humid_on" name="humid_on" step="1" value="80">
+              <span class="unit">%</span>
+            </div>
+            <div class="threshold-field">
+              <label for="humid_off">Giảm ẩm an toàn khi ≤</label>
+              <input type="number" id="humid_off" name="humid_off" step="1" value="75">
+              <span class="unit">%</span>
             </div>
           </div>
         </div>
@@ -158,9 +199,8 @@
   </main>
 
   <footer class="footer">
-    <p><strong>Đồ án môn học IoT — Giám sát môi trường trong phòng</strong></p>
-    <p>Nhóm thực hiện: <strong>Nguyễn Hiếu Liêm</strong> &nbsp;|&nbsp; <strong>Nguyễn Trần Minh Đức</strong></p>
-    <p>Trường Đại học Công nghệ Kỹ thuật TP.HCM &nbsp;·&nbsp; HCM-UTE</p>
+    <p>Sinh viên thực hiện: <strong>Nguyễn Hiếu Liêm</strong> &nbsp;|&nbsp; <strong>Nguyễn Trần Minh Đức</strong></p>
+    <p>Trường Đại học Sư phạm Kỹ thuật TP.HCM &nbsp;·&nbsp; HCM-UTE</p>
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

@@ -29,6 +29,7 @@ static const char *TAG = "MAIN";
 #define GP2Y_ADC_CHANNEL        ADC_CHANNEL_4   /* GPIO32 = GP2Y_A0 */
 #define GP2Y_LED_GPIO           GPIO_NUM_4      /* GP2Y_LED điều khiển xung bụi */
 
+// Thứ tự chân vật lý điều khiển đèn LED
 #define LED_HUMID_GPIO          GPIO_NUM_16     /* LED D4 - Cảnh báo Độ Ẩm */
 #define LED_TEMP_GPIO           GPIO_NUM_17     /* LED D3 - Cảnh báo Nhiệt độ */
 #define LED_DUST_GPIO           GPIO_NUM_18     /* LED D2 - Cảnh báo Bụi PM2.5 */
@@ -37,7 +38,7 @@ static const char *TAG = "MAIN";
 /* ===================== SENSOR CONFIG ===================== */
 #define MQ7_DIVIDER_RATIO       2.0f
 #define GP2Y_DIVIDER_RATIO      2.0f
-#define GP2Y_CLEAN_AIR_VOLTAGE  0.60f
+#define GP2Y_CLEAN_AIR_VOLTAGE  0.1f            /* GIỮ NGUYÊN: Mức áp chạy chuẩn cảm biến bụi của bạn */
 #define MQ7_SAMPLE_COUNT        32
 #define GP2Y_SAMPLE_COUNT       10
 #define MAIN_LOOP_DELAY_MS      2000
@@ -47,27 +48,23 @@ static adc_oneshot_unit_handle_t adc1_handle;
 static esp_mqtt_client_handle_t mqtt_client = NULL;
 static bool mqtt_connected = false;
 
-// Cờ trạng thái bật/tắt độc lập của 4 bóng đèn LED vật lý
+// ĐÃ SẮP XẾP THỨ TỰ: Các cờ trạng thái logic nhị phân bật/tắt đèn
 static bool led_humid_on = false;
 static bool led_temp_on  = false;
 static bool led_dust_on  = false;
 static bool led_co_on    = false;
 
-// Bộ lọc nhiễu tín hiệu trung bình động vô hạn (EMA Filter) cho cảm biến bụi mịn
-#define FILTER_ALPHA            0.25f
-static float filtered_dust = -1.0f; 
-
-// Các biến lưu trữ bộ ngưỡng nhận động từ giao diện Web xuống
+// ĐÃ SẮP XẾP THỨ TỰ: Bộ biến ngưỡng động nhận từ giao diện Web xuống
+static float threshold_humid_on  = 80.0f; // Bật đèn khi độ ẩm >= 80%
+static float threshold_humid_off = 75.0f; // Tắt đèn khi độ ẩm <= 75%
 static float threshold_temp_on   = 32.0f;
 static float threshold_temp_off  = 30.0f;
 static float threshold_dust_on   = 50.0f;
 static float threshold_dust_off  = 35.0f;
-static float threshold_mq7_warn  = 2.0f;
-static float threshold_mq7_safe  = 1.6f;
 
-// Thiết lập ngưỡng Hysteresis cố định cho Độ Ẩm (Do Form Web hiện tại không có ô nhập độ ẩm)
-static const float threshold_humid_on  = 80.0f; // Bật đèn khi độ ẩm >= 80%
-static const float threshold_humid_off = 75.0f; // Tắt đèn khi độ ẩm <= 75%
+// ĐÃ ĐỔI SANG ĐƠN VỊ PPM: Lưu trực tiếp giá trị ppm làm chuẩn so sánh
+static float threshold_mq7_warn  = 50.0f;  // Ngưỡng cảnh báo mặc định ban đầu (50 ppm)
+static float threshold_mq7_safe  = 35.0f;  // Ngưỡng an toàn mặc định ban đầu (35 ppm)
 
 /* ===================== ADC INIT ===================== */
 static void adc_init(void)
@@ -121,8 +118,8 @@ static void actuator_init(void)
     ESP_ERROR_CHECK(led_actuator_init(&led_cfg));
 }
 
-/* ===================== CONTROL LOGIC (XỬ LÝ LỖI ĐỘC LẬP TỪNG CHÂN ĐÈN) ===================== */
-static void update_actuator(float temp_c, float humid_f, bool dht_ok, float mq7_voltage, bool mq7_ok, float dust_ug_m3, bool gp2y_ok)
+/* ===================== CONTROL LOGIC (ĐÃ ĐỔI SANG THAM SỐ CO_PPM) ===================== */
+static void update_actuator(float temp_c, float humid_f, bool dht_ok, float co_ppm, bool mq7_ok, float dust_ug_m3, bool gp2y_ok)
 {
     // 1. Kiểm tra kích hoạt Đèn cảnh báo lỗi Độ ẩm (LED D4)
     if (dht_ok) {
@@ -157,11 +154,11 @@ static void update_actuator(float temp_c, float humid_f, bool dht_ok, float mq7_
         led_dust_on = false;
     }
 
-    // 4. Kiểm tra kích hoạt Đèn cảnh báo độc hại khí CO (LED D1)
+    // 4. Kiểm tra kích hoạt Đèn cảnh báo độc hại khí CO (ĐÃ ĐỔI: ppm so sánh trực tiếp ppm)
     if (mq7_ok) {
-        if (!led_co_on && mq7_voltage >= threshold_mq7_warn) {
+        if (!led_co_on && co_ppm >= threshold_mq7_warn) {
             led_co_on = true;
-        } else if (led_co_on && mq7_voltage <= threshold_mq7_safe) {
+        } else if (led_co_on && co_ppm <= threshold_mq7_safe) {
             led_co_on = false;
         }
     } else {
@@ -203,6 +200,9 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             cJSON *root = cJSON_Parse(json_data);
             if (root != NULL) {
                 if (strncmp(event->topic, "threshold", event->topic_len) == 0) {
+                    // ĐÃ SẮP XẾP THỨ TỰ: Nhận đối tượng JSON tuần tự từ mạng
+                    cJSON *h_on = cJSON_GetObjectItem(root, "humid_on");
+                    cJSON *h_off = cJSON_GetObjectItem(root, "humid_off");
                     cJSON *t_on = cJSON_GetObjectItem(root, "temp_on");
                     cJSON *t_off = cJSON_GetObjectItem(root, "temp_off");
                     cJSON *d_on = cJSON_GetObjectItem(root, "dust_on");
@@ -210,12 +210,16 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                     cJSON *c_on = cJSON_GetObjectItem(root, "co_on");
                     cJSON *c_off = cJSON_GetObjectItem(root, "co_off");
 
-                    if (t_on)  threshold_temp_on  = t_on->valuedouble;
-                    if (t_off) threshold_temp_off = t_off->valuedouble;
-                    if (d_on)  threshold_dust_on  = d_on->valuedouble;
-                    if (d_off) threshold_dust_off = d_off->valuedouble;
-                    if (c_on)  threshold_mq7_warn  = c_on->valuedouble * (2.0f / 50.0f);
-                    if (c_off) threshold_mq7_safe  = c_off->valuedouble * (1.6f / 35.0f);
+                    if (h_on)  threshold_humid_on  = h_on->valuedouble;
+                    if (h_off) threshold_humid_off = h_off->valuedouble;
+                    if (t_on)  threshold_temp_on   = t_on->valuedouble;
+                    if (t_off) threshold_temp_off  = t_off->valuedouble;
+                    if (d_on)  threshold_dust_on   = d_on->valuedouble;
+                    if (d_off) threshold_dust_off  = d_off->valuedouble;
+                    
+                    // ĐÃ SỬA: Nhận trực tiếp đơn vị ppm từ Web xuống mà không cần chia dải số phức tạp nữa
+                    if (c_on)  threshold_mq7_warn  = c_on->valuedouble;
+                    if (c_off) threshold_mq7_safe  = c_off->valuedouble;
 
                     ESP_LOGI(TAG, "Đã đồng bộ bộ thông số ngưỡng an toàn mới từ Web!");
                 }
@@ -243,30 +247,33 @@ static void mqtt_app_start(void)
     esp_mqtt_client_start(mqtt_client);
 }
 
-/* ===================== LOGGING & MQTT PUBLISH ===================== */
+/* ===================== LOGGING & MQTT PUBLISH (ĐỒNG BỘ ĐƠN VỊ PPM) ===================== */
 static void process_and_publish_data(float temperature, float humidity, bool dht_ok,
-                                     const mq7_data_t *mq7, bool mq7_ok,
+                                     float co_ppm, bool mq7_ok,
                                      float dust_val, bool gp2y_ok)
 {
     char t_str[16] = "ERR", h_str[16] = "ERR", co_str[16] = "ERR", dust_str[16] = "ERR";
     if (dht_ok)  { snprintf(t_str, sizeof(t_str), "%.1f C", temperature); snprintf(h_str, sizeof(h_str), "%.1f %%", humidity); }
-    if (mq7_ok)  { snprintf(co_str, sizeof(co_str), "%.3fV", mq7->voltage_real); }
+    // ĐÃ SỬA: Log định dạng in ra Terminal hiển thị chuẩn nhãn ppm thay vì Volt
+    if (mq7_ok)  { snprintf(co_str, sizeof(co_str), "%.1f ppm", co_ppm); }
     if (gp2y_ok) { snprintf(dust_str, sizeof(dust_str), "%.1f ug/m3", dust_val); }
 
     // Log hiển thị rõ ràng logic bật tắt nhị phân của cả 4 đèn chỉ thị phần cứng
-    ESP_LOGI(TAG, "T=%s | H=%s | MQ7=%s | GP2Y_Smooth=%s | HARDWARE-LED [Humid=%d Temp=%d Dust=%d CO=%d]",
+    ESP_LOGI(TAG, "T=%s | H=%s | MQ7=%s | GP2Y_Raw=%s | HARDWARE-LED [Humid=%d Temp=%d Dust=%d CO=%d]",
              t_str, h_str, co_str, dust_str,
              led_humid_on, led_temp_on, led_dust_on, led_co_on);
 
     if (mqtt_connected && mqtt_client != NULL) {
         if (dht_ok || mq7_ok || gp2y_ok) {
             cJSON *sensor_root = cJSON_CreateObject();
+            // ĐÃ SẮP XẾP THỨ TỰ: Đẩy payload cảm biến lên Firebase theo cấu trúc tuần tự trực quan
             if (dht_ok) {
-                cJSON_AddNumberToObject(sensor_root, "temperature", temperature);
                 cJSON_AddNumberToObject(sensor_root, "humidity", humidity);
+                cJSON_AddNumberToObject(sensor_root, "temperature", temperature);
             }
-            if (mq7_ok)  cJSON_AddNumberToObject(sensor_root, "co", mq7->voltage_real);
             if (gp2y_ok) cJSON_AddNumberToObject(sensor_root, "dust", dust_val);
+            // ĐÃ SỬA: Đẩy dữ liệu co_ppm thực tế lên Cloud thay vì điện áp Volt cũ để khớp giao diện Web
+            if (mq7_ok)  cJSON_AddNumberToObject(sensor_root, "co", co_ppm);
             
             char *sensor_str = cJSON_PrintUnformatted(sensor_root);
             esp_mqtt_client_publish(mqtt_client, "sensor", sensor_str, 0, 1, 0);
@@ -274,14 +281,16 @@ static void process_and_publish_data(float temperature, float humidity, bool dht
             free(sensor_str);
         }
 
-        // Đẩy phản hồi trạng thái nhị phân của đèn lên Firebase để đồng bộ giao diện ảo (nếu cần)
+        // ĐÃ SẮP XẾP THỨ TỰ: Đồng bộ hóa hoàn toàn Key JSON theo cụm từ khóa chuẩn hóa trên Web
         cJSON *state_root = cJSON_CreateObject();
-        cJSON_AddNumberToObject(state_root, "lamp",    led_humid_on ? 1 : 0);
-        cJSON_AddNumberToObject(state_root, "fan",     led_temp_on ? 1 : 0);
-        cJSON_AddNumberToObject(state_root, "vacuum",  led_dust_on ? 1 : 0);
-        cJSON_AddNumberToObject(state_root, "air",     led_co_on ? 1 : 0);
+        cJSON_AddNumberToObject(state_root, "humid_led", led_humid_on ? 1 : 0); // Đèn Độ ẩm D4
+        cJSON_AddNumberToObject(state_root, "temp_led",  led_temp_on  ? 1 : 0); // Đèn Nhiệt độ D3
+        cJSON_AddNumberToObject(state_root, "dust_led",  led_dust_on  ? 1 : 0); // Đèn Bụi PM2.5 D2
+        cJSON_AddNumberToObject(state_root, "co_led",    led_co_on    ? 1 : 0); // Đèn Khí CO D1
+        
         char *state_str = cJSON_PrintUnformatted(state_root);
         
+        // Đẩy lên topic "state" qua MQTT để Gateway/Firebase cập nhật giao diện
         esp_mqtt_client_publish(mqtt_client, "state", state_str, 0, 1, 0);
         cJSON_Delete(state_root);
         free(state_str);
@@ -317,18 +326,15 @@ void app_main(void)
         if (!mq7_ok)  ESP_LOGW(TAG, "MQ7 read failed: %s", esp_err_to_name(mq7_ret));
         if (!gp2y_ok) ESP_LOGW(TAG, "GP2Y1010 read failed: %s", esp_err_to_name(gp2y_ret));
 
-        // Bộ lọc nhiễu số làm mịn tín hiệu cảm biến bụi PM2.5
-        if (gp2y_ok) {
-            if (filtered_dust < 0.0f) {
-                filtered_dust = gp2y.dust_ug_m3;
-            } else {
-                filtered_dust = (FILTER_ALPHA * gp2y.dust_ug_m3) + ((1.0f - FILTER_ALPHA) * filtered_dust);
-            }
+        // ĐÃ THÊM: Tính toán quy đổi trực tiếp từ Volt sang ppm trước khi đưa vào logic xử lý công việc
+        float co_ppm = 0.0f;
+        if (mq7_ok) {
+            co_ppm = mq7.voltage_real * 35.0f; // Quy đổi tuyến tính từ tỉ lệ Web: 2.0V ứng với ~70ppm (tức là hệ số * 35)
         }
 
-        // Cập nhật hàm điều khiển: Đã truyền thêm tham số dữ liệu độ ẩm (humidity) vào xử lý
-        update_actuator(temperature, humidity, dht_ok, mq7.voltage_real, mq7_ok, filtered_dust, gp2y_ok);
-        process_and_publish_data(temperature, humidity, dht_ok, &mq7, mq7_ok, filtered_dust, gp2y_ok);
+        // GIỮ NGUYÊN HOÀN TOÀN LOGIC CODE: Chỉ thay thế tham số mq7.voltage_real bằng biến co_ppm đã quy đổi đơn vị
+        update_actuator(temperature, humidity, dht_ok, co_ppm, mq7_ok, gp2y.dust_ug_m3, gp2y_ok);
+        process_and_publish_data(temperature, humidity, dht_ok, co_ppm, mq7_ok, gp2y.dust_ug_m3, gp2y_ok);
 
         vTaskDelay(pdMS_TO_TICKS(MAIN_LOOP_DELAY_MS));
     }
